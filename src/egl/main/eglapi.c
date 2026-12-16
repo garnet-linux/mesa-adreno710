@@ -689,7 +689,7 @@ eglInitialize(EGLDisplay dpy, EGLint *major, EGLint *minor)
       if (!env && kgsl_backend &&
           setenv("MESA_LOADER_DRIVER_OVERRIDE", "kgsl", 0) == 0)
          env = os_get_option("MESA_LOADER_DRIVER_OVERRIDE");
-      disp->Options.Zink = !kgsl_backend && (!env || !strcmp(env, "zink"));
+      disp->Options.Zink = !kgsl_backend && env && !strcmp(env, "zink");
       disp->Options.Kgsl = kgsl_backend || (env && !strcmp(env, "kgsl"));
 
       const char *gallium_hud_env = os_get_option("GALLIUM_HUD");
