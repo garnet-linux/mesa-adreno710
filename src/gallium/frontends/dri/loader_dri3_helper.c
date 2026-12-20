@@ -159,9 +159,28 @@ dri3_dmabuf_sync_file_unavailable(int fd)
 }
 
 static bool
+dri3_present_wait_fence_enabled(void)
+{
+   /* The Present wait-fence bridge is a KGSL workaround.  Mainline msm
+    * already orders dma-buf access with implicit fences, so keep the
+    * upstream DRI3 exchange path and avoid the extra worker/export cost. */
+   if (debug_get_bool_option("MESA_DRI3_DISABLE_PRESENT_WAIT_FENCE", false))
+      return false;
+   if (debug_get_bool_option("FD_FORCE_KGSL", false))
+      return true;
+   const char *backend = getenv("TERMUX_VA_GPU_BACKEND");
+   if (backend && (!strcmp(backend, "kgsl") || !strcmp(backend, "KGSL")))
+      return true;
+   return access("/dev/kgsl-3d0", F_OK) == 0;
+}
+
+static bool
 dri3_present_sync_init(struct loader_dri3_drawable *draw, int buffer_fd)
 {
    struct loader_dri3_present_sync *sync;
+
+   if (!dri3_present_wait_fence_enabled())
+      return false;
 
    if (draw->present_sync_checked)
       return draw->present_sync != NULL;
@@ -1826,12 +1845,7 @@ dri3_alloc_render_buffer(struct loader_dri3_drawable *draw, unsigned int fourcc,
    if (!ret)
       buffer->modifier = DRM_FORMAT_MOD_INVALID;
 
-   /* Some Android/Xwayland combinations cannot consume the XSync wait fence
-    * reliably.  Keep an escape hatch for those sessions while retaining the
-    * explicit bridge by default on other platforms.
-    */
-   if (!debug_get_bool_option("MESA_DRI3_DISABLE_PRESENT_WAIT_FENCE", false))
-      dri3_present_sync_init(draw, buffer_fds[0]);
+   dri3_present_sync_init(draw, buffer_fds[0]);
 
    if (draw->dri_screen_render_gpu != draw->dri_screen_display_gpu &&
        draw->dri_screen_display_gpu && linear_buffer_display_gpu) {

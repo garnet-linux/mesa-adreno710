@@ -174,15 +174,24 @@ rebind_resource(struct fd_resource *rsc) assert_dt
 static void
 fd_resource_changed(struct pipe_screen *pscreen, struct pipe_resource *prsc) assert_dt
 {
-   (void)pscreen;
    if (!prsc)
       return;
+
+   struct fd_resource *rsc = fd_resource(prsc);
+   if (!fd_screen(pscreen)->is_kgsl) {
+      /* Preserve the normal upstream msm path.  Implicit dma-buf fences
+       * already order external producer writes with our sampling. */
+      fd_resource_set_usage(prsc, FD_DIRTY_TEX);
+      rebind_resource(rsc);
+      if (prsc->next)
+         fd_resource_changed(pscreen, prsc->next);
+      return;
+   }
 
    if (getenv("DMD_VA_LOG"))
       fprintf(stderr, "tva-fd resource_changed res=%p fmt=%d %ux%u\n",
               (void *)prsc, prsc->format, prsc->width0, prsc->height0);
 
-   struct fd_resource *rsc = fd_resource(prsc);
    fd_resource_lock(rsc);
    rsc->tva_external_sync_valid = false;
    rsc->tva_external_barrier_pending = true;
@@ -215,7 +224,7 @@ fd_resource_set_bo(struct fd_resource *rsc, struct fd_bo *bo)
 {
    struct fd_screen *screen = fd_screen(rsc->b.b.screen);
 
-   if (getenv("DMD_VA_PROBE") &&
+   if (screen->is_kgsl && getenv("DMD_VA_PROBE") &&
        (rsc->b.is_shared || (bo && (bo->alloc_flags & FD_BO_SHARED))))
       fprintf(stderr, "tva-fd set_bo pid=%d res=%p old=%u new=%u shared=%d\n",
               (int)getpid(), (void *)rsc,
@@ -485,7 +494,7 @@ fd_try_shadow_resource(struct fd_context *ctx, struct fd_resource *rsc,
     */
    struct fd_resource *shadow = fd_resource(pshadow);
 
-   if (getenv("DMD_VA_PROBE"))
+   if (ctx->screen->is_kgsl && getenv("DMD_VA_PROBE"))
       fprintf(stderr, "tva-fd shadow pid=%d res=%p old=%u shadow=%p new=%u shared=%d/%d modifier=%" PRIx64 "\n",
               (int)getpid(), (void *)rsc,
               rsc->bo ? rsc->bo->handle : 0, (void *)shadow,
@@ -787,7 +796,7 @@ fd_resource_transfer_unmap(struct pipe_context *pctx,
    struct fd_resource *rsc = fd_resource(ptrans->resource);
    struct fd_transfer *trans = fd_transfer(ptrans);
 
-   if (getenv("DMD_VA_PROBE"))
+   if (ctx->screen->is_kgsl && getenv("DMD_VA_PROBE"))
       fprintf(stderr, "tva-fd unmap res=%p bo=%u shared=%d usage=%#x staging=%p upload=%p\n",
               (void *)ptrans->resource, rsc->bo ? rsc->bo->handle : 0,
               rsc->b.is_shared,
@@ -799,7 +808,8 @@ fd_resource_transfer_unmap(struct pipe_context *pctx,
          /* The CPU has just populated the staging BO.  KGSL does not provide
           * implicit cache maintenance for this CPU-to-GPU handoff, so clean
           * it before the blit reads the staging contents. */
-         fd_bo_sync_to_gpu(fd_resource(trans->staging_prsc)->bo);
+         if (ctx->screen->is_kgsl)
+            fd_bo_sync_to_gpu(fd_resource(trans->staging_prsc)->bo);
          fd_blit_from_staging(ctx, trans);
       }
       pipe_resource_reference(&trans->staging_prsc, NULL);
@@ -807,16 +817,19 @@ fd_resource_transfer_unmap(struct pipe_context *pctx,
 
    if (trans->upload_ptr) {
       fd_bo_upload(rsc->bo, trans->upload_ptr, ptrans->box.x, ptrans->box.width);
-      fd_bo_sync_to_gpu(rsc->bo);
+      if (ctx->screen->is_kgsl)
+         fd_bo_sync_to_gpu(rsc->bo);
       free(trans->upload_ptr);
    } else if (ptrans->usage & PIPE_MAP_WRITE) {
       /* Direct maps and upload-manager maps write the BO from the CPU. */
-      fd_bo_sync_to_gpu(rsc->bo);
+      if (ctx->screen->is_kgsl)
+         fd_bo_sync_to_gpu(rsc->bo);
    } else if (ptrans->usage & PIPE_MAP_READ) {
       /* Complete the GPU-to-dma-buf transition after a shared resource has
        * been observed by the CPU.  This is needed by KGSL consumers that
        * import the same dma-buf in a separate GPU context. */
-      fd_bo_sync_to_gpu(rsc->bo);
+      if (ctx->screen->is_kgsl)
+         fd_bo_sync_to_gpu(rsc->bo);
    }
 
    util_range_add(&rsc->b.b, &rsc->valid_buffer_range, ptrans->box.x,
@@ -1760,7 +1773,8 @@ fd_resource_from_handle(struct pipe_screen *pscreen,
       goto fail;
    }
 
-   if (getenv("DMD_VA_PROBE") && handle->type == WINSYS_HANDLE_TYPE_FD) {
+   if (screen->is_kgsl && getenv("DMD_VA_PROBE") &&
+       handle->type == WINSYS_HANDLE_TYPE_FD) {
       struct stat st;
       if (fstat((int)handle->handle, &st) == 0)
          fprintf(stderr, "tva-fd import res=%p fd=%d dev=%ju ino=%ju bo=%u "
